@@ -1,0 +1,81 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # Daily check against MimIR master to catch upstream API drift early.
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build and test (${{ matrix.build-type }})
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build-type: Debug
+            cc: clang-22
+            cxx: clang++-22
+            packages: clang-22
+          - build-type: Release
+            cc: gcc-15
+            cxx: g++-15
+            packages: g++-15
+
+    steps:
+      - name: Checkout mimir-lsp
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Checkout MimIR master
+        uses: actions/checkout@v4
+        with:
+          repository: mimir/mimir
+          ref: master
+          path: mimir-src
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ${{ matrix.packages }}
+
+      - name: Setup ccache
+        uses: Chocobo1/setup-ccache-action@v1
+        with:
+          update_packager_index: false
+          ccache_options: max_size=2G
+          override_cache_key: ${{ runner.os }}-ccache-${{ matrix.build-type }}
+
+      - name: Build and install MimIR
+        run: |
+          CC=${{ matrix.cc }} CXX=${{ matrix.cxx }} \
+          cmake -S mimir-src -B mimir-build -G Ninja \
+                -DCMAKE_BUILD_TYPE=${{ matrix.build-type }} \
+                -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/mimir-install \
+                -DBUILD_TESTING=OFF \
+                -DMIM_BUILD_PYTHON=OFF \
+                -DMIM_BUILD_EXAMPLES=OFF \
+                -DMIM_BUILD_DOCS=OFF
+          cmake --build mimir-build
+          cmake --install mimir-build
+
+      - name: Configure mimir-lsp
+        run: |
+          CC=${{ matrix.cc }} CXX=${{ matrix.cxx }} \
+          cmake -S . -B build -G Ninja \
+                -DCMAKE_BUILD_TYPE=${{ matrix.build-type }} \
+                -DCMAKE_PREFIX_PATH=${{ github.workspace }}/mimir-install \
+                -DMIM_LSP_BUILD_TESTS=ON \
+                -DMIM_LSP_BUILD_BENCH=ON \
+                -DMIM_SOURCE_DIR=${{ github.workspace }}/mimir-src
+
+      - name: Build mimir-lsp
+        run: cmake --build build
+
+      - name: Test mimir-lsp
+        run: ctest --test-dir build --output-on-failure
