@@ -1,4 +1,5 @@
-#pragma once
+#ifndef MIM_LSP_COMPILER_H
+#define MIM_LSP_COMPILER_H
 
 #include <filesystem>
 #include <string>
@@ -10,18 +11,24 @@
 
 namespace mim {
 
-constexpr uint32_t utf16_cost(char32_t point) noexcept { return point != fe::utf8::Invalid && point > 0xffff ? 2 : 1; }
+constexpr uint32_t utf16_cost(char32_t point) noexcept {
+  return point != fe::utf8::Invalid && point > 0xffff ? 2 : 1;
+}
 
-struct Options {
-    std::string input;
-    std::filesystem::path config_path;
-    int debounce  = 300;
-    bool optimize = false;
+struct CompileOptions {
+  std::string input;
+  std::filesystem::path config_path;
+  int debounce = 300;
+  bool optimize = false;
 };
 
-using Diagnostics = fe::StrMap<fe::Vector<lsp::Diagnostic>>;
-using Buffers     = fe::StrMap<std::string>;
+using DiagnosticMap = fe::StrMap<fe::Vector<lsp::Diagnostic>>;
+using BufferMap = fe::StrMap<std::string>;
 
-Diagnostics compile(const Options& options, lsp::PositionEncodingKind encoding, const Buffers& buffers);
+DiagnosticMap compile(const CompileOptions &options,
+                      lsp::PositionEncodingKind encoding,
+                      const BufferMap &buffers);
 
 } // namespace mim
+
+#endif // MIM_LSP_COMPILER_H

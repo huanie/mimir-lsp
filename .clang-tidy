@@ -1,0 +1,94 @@
+# yaml-language-server: $schema=https://json.schemastore.org/clang-tidy.json
+---
+Checks:
+  - '*'
+  - '-abseil-*'
+  - '-altera-*'
+  - '-android-*'
+  - '-fuchsia-*'
+  - '-google-*'
+  - '-llvm*'
+  - '-zircon-*'
+  - '-modernize-use-trailing-return-type'
+  - '-readability-else-after-return'
+  - '-readability-static-accessed-through-instance'
+  - '-readability-avoid-const-params-in-decls'
+  - '-cppcoreguidelines-non-private-member-variables-in-classes'
+  - '-misc-non-private-member-variables-in-classes'
+  - '-misc-no-recursion'
+  - '-misc-use-anonymous-namespace'
+  - '-misc-use-internal-linkage'
+  # Common noise reducers (disable magic-numbers aliases together)
+  - '-readability-magic-numbers'
+  - '-cppcoreguidelines-avoid-magic-numbers'
+  - '-misc-include-cleaner'
+  # Optional: uncomment as needed
+  # - '-bugprone-easily-swappable-parameters'
+  # - '-cppcoreguidelines-avoid-const-or-ref-data-members'
+  # - '-clang-analyzer-*'
+  # - '-boost-*'
+  # - '-darwin-*'
+  # - '-linuxkernel-*'
+  # - '-mpi-*'
+  # - '-objc-*'
+  # - '-openmp-*'
+
+WarningsAsErrors: ''
+HeaderFilterRegex: '(^|/)(src|include)/.*'
+ExcludeHeaderFilterRegex: '(^|/)(build|_deps|third_party|external|submodules)/.*'
+FormatStyle: file
+
+CheckOptions:
+  - key: readability-identifier-length.IgnoredVariableNames
+    value: 'x|y|z'
+  - key: readability-identifier-length.IgnoredParameterNames
+    value: 'x|y|z'
+# naming conventions
+  - key:             readability-identifier-naming.MacroDefinitionCase
+    value:           'UPPER_CASE'
+  - key:             readability-identifier-naming.NamespaceCase
+    value:           'lower_case'
+  - key:             readability-identifier-naming.FunctionCase
+    value:           'lower_case'
+  - key:             readability-identifier-naming.ParameterCase
+    value:           'lower_case'
+  - key:             readability-identifier-naming.VariableCase
+    value:           'lower_case'
+  - key:             readability-identifier-naming.GlobalConstantCase
+    value:           'UPPER_CASE'
+  - key:             readability-identifier-naming.StaticConstantCase
+    value:           'UPPER_CASE'
+  - key:             readability-identifier-naming.ClassConstantCase
+    value:           'UPPER_CASE'
+  - key:             readability-identifier-naming.ConstexprVariableCase
+    value:           'UPPER_CASE'
+  - key:             readability-identifier-naming.EnumCase
+    value:           'CamelCase'
+  - key:             readability-identifier-naming.EnumConstantCase
+    value:           'UPPER_CASE'
+  - key:             readability-identifier-naming.ClassCase
+    value:           'CamelCase'
+  - key:             readability-identifier-naming.StructCase
+    value:           'CamelCase'
+  - key:             readability-identifier-naming.UnionCase
+    value:           'CamelCase'
+  - key:             readability-identifier-naming.ConceptCase
+    value:           'CamelCase'
+  - key:             readability-identifier-naming.MemberCase
+    value:           'lower_case'
+  - key:             readability-identifier-naming.PrivateMemberSuffix
+    value:           '_'
+  - key:             readability-identifier-naming.ProtectedMemberSuffix
+    value:           '_'
+  - key:             readability-identifier-naming.MethodCase
+    value:           'lower_case'
+  - key:             readability-identifier-naming.TypeAliasCase
+    value:           'CamelCase'
+  - key:             readability-identifier-naming.TypedefCase
+    value:           'CamelCase'
+  - key:             readability-identifier-naming.TemplateParameterCase
+    value:           'CamelCase'
+  - key:             readability-identifier-naming.TypeTemplateParameterCase
+    value:           'CamelCase'
+  - key:             readability-identifier-naming.ValueTemplateParameterCase
+    value:           'UPPER_CASE'
