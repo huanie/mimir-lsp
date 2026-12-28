@@ -27,6 +27,7 @@ struct CompileOptions {
   bool force_load = false;
   int debounce = 300;
   bool optimize = false;
+  bool operator==(const CompileOptions &) const = default;
 };
 
 using DiagnosticMap = fe::StrMap<fe::Vector<lsp::Diagnostic>>;

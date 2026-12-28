@@ -35,6 +35,7 @@ endif()
 
 add_executable(mim-lsp
     src/main.cpp
+    src/server.cpp
     src/compiler.cpp
 )
 target_compile_definitions(mim-lsp PRIVATE MIM_LSP_VERSION="${PROJECT_VERSION}")

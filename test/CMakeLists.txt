@@ -25,3 +25,4 @@ target_compile_definitions(mim-lsp-test
 add_dependencies(mim-lsp-test mim-lsp)
 
 add_test(NAME mim-lsp-test COMMAND mim-lsp-test)
+set_tests_properties(mim-lsp-test PROPERTIES ENVIRONMENT "CLICOLOR_FORCE=1")

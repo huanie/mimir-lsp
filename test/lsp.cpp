@@ -12,6 +12,7 @@
 #include <doctest/doctest.h>
 #include <fe/vector.h>
 #include <lsp/client_endpoint.h>
+#include <lsp/io/stream.h>
 #include <lsp/process.h>
 #include <lsp/types.h>
 
@@ -19,7 +20,8 @@ namespace {
 
 struct TestClient {
   explicit TestClient(const std::filesystem::path &path,
-                      const lsp::Process::ArgList &args = {})
+                      const lsp::Process::ArgList &args = {},
+                      lsp::LSPAny settings = {})
       : process(lsp::Process::start(MIM_LSP_PATH, args)),
         endpoint(process.stdIO()),
         reader([this] { endpoint.runMessageLoop(); }) {
@@ -31,6 +33,7 @@ struct TestClient {
     lsp::InitializeParams params;
     params.processId = lsp::Process::currentProcessId();
     params.rootUri = lsp::Uri::fileUriFromPath(path.parent_path().string());
+    params.initializationOptions = std::move(settings);
     init = endpoint.initialize(params).get();
     endpoint.initialized({});
   }
@@ -247,4 +250,120 @@ TEST_CASE("LSP loads plugins from installed MimIR") {
   client.endpoint.textDocumentDidChange(change);
   publications = client.wait_for(2);
   CHECK(publications.at(1).diagnostics.empty());
+}
+
+TEST_CASE("CLI information goes to stdout") {
+  for (const auto &[flag, expected] :
+       {std::pair{"--help", "Usage:"}, std::pair{"--version", "mim-lsp "}}) {
+    auto process = lsp::Process::start(MIM_LSP_PATH, {flag});
+    std::string output;
+    try {
+      auto &stream = process.stdIO();
+      char byte = 0;
+      for (;;) {
+        stream.read(&byte, 1);
+        output.push_back(byte);
+      }
+    } catch (const lsp::io::Error &error) {
+      static_cast<void>(error);
+    }
+    CHECK(output.contains(expected));
+    CHECK((process.wait() == 0));
+  }
+}
+
+TEST_CASE(
+    "LSP resolves initialization and changed settings against the workspace") {
+  const TempDir tmp;
+  const auto first = tmp.path / "first.mim";
+  const auto second = tmp.path / "second.mim";
+  std::ofstream(first) << "let x = initial_missing;\n";
+  std::ofstream(second) << "let y = changed_missing;\n";
+  std::ofstream(tmp.path / "project.toml") << "# project\n";
+  using lsp::json::Object;
+  TestClient client(first, {},
+                    Object{
+                        {
+                            "mim",
+                            Object{
+                                {"entryPoint", "first.mim"},
+                                {"debounce", 0},
+                                {"configPath", "project.toml"},
+                            },
+                        },
+                    });
+  auto publications = client.wait_for(1);
+  CHECK(publications.at(0).uri == lsp::Uri::fileUriFromPath(first.string()));
+  REQUIRE(publications.at(0).diagnostics.size() == 1);
+  CHECK(std::get<lsp::String>(publications.at(0).diagnostics.at(0).message)
+            .contains("initial_missing"));
+  client.endpoint.workspaceDidChangeConfiguration({
+      .settings =
+          Object{
+              {"entryPoint", "second.mim"},
+              {"ascii", true},
+              {"peFuel", 256},
+              {"forceLoad", false},
+          },
+  });
+  publications = client.wait_for(3);
+  CHECK(publications.at(1).diagnostics.empty());
+  CHECK(publications.at(2).uri == lsp::Uri::fileUriFromPath(second.string()));
+  REQUIRE(publications.at(2).diagnostics.size() == 1);
+  CHECK(std::get<lsp::String>(publications.at(2).diagnostics.at(0).message)
+            .contains("changed_missing"));
+}
+
+TEST_CASE("LSP save wakes a worker waiting on a long debounce") {
+  const TempDir tmp;
+  const auto path = tmp.path / "main.mim";
+  std::ofstream(path) << "let x = 1;\n";
+  const auto uri = lsp::Uri::fileUriFromPath(path.string());
+  TestClient client(path, {"--debounce", "5000"});
+  client.endpoint.textDocumentDidOpen({
+      .textDocument =
+          {
+              .uri = uri,
+              .languageId = lsp::String("mim"),
+              .version = 1,
+              .text = "let x = missing;\n",
+          },
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto start = std::chrono::steady_clock::now();
+  client.endpoint.textDocumentDidSave({.textDocument = {.uri = uri}});
+  const auto publications = client.wait_for(1);
+  CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+  CHECK(publications.at(0).diagnostics.size() == 1);
+}
+
+TEST_CASE("LSP optimization preserves imported diagnostic URIs and leaves the "
+          "workspace clean") {
+  const TempDir tmp;
+  const auto path = tmp.path / "main.mim";
+  const auto dep = tmp.path / "dep.mim";
+  std::ofstream(path) << "import \"dep.mim\" as *;\n";
+  std::ofstream(dep) << "let x = missing;\n";
+  TestClient client(path, {"--optimize", "--debounce", "0", path.string()});
+  auto publications = client.wait_for(1);
+  const auto uri = lsp::Uri::fileUriFromPath(dep.string());
+  CHECK(publications.at(0).uri == uri);
+  REQUIRE(publications.at(0).diagnostics.size() == 1);
+  const auto &message =
+      std::get<lsp::String>(publications.at(0).diagnostics.at(0).message);
+  CHECK(message.contains("missing"));
+  CHECK_FALSE(message.contains('\033'));
+  client.endpoint.textDocumentDidOpen({
+      .textDocument =
+          {
+              .uri = uri,
+              .languageId = lsp::String("mim"),
+              .version = 1,
+              .text = "let x = 1;\n",
+          },
+  });
+  publications = client.wait_for(2);
+  CHECK(publications.at(1).diagnostics.empty());
+  CHECK(std::ranges::distance(std::filesystem::directory_iterator(tmp.path)) ==
+        2);
 }

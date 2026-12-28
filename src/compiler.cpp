@@ -218,14 +218,10 @@ std::shared_ptr<const Snapshot> compile(const CompileOptions &options,
       fe::throwf("could not read file `{}`", options.input);
     }
     snapshot->root_file->bind(ast);
-#if MIM_VER_MAJOR == 0 && MIM_VER_MINOR < 7
-    // MimIR 0.6 aborts on unresolved paths. Keep the bound tree for queries.
+    // Emission assumes every path resolved during binding.
     if (ast.error().ok()) {
       snapshot->root_file->emit(ast);
     }
-#else
-    snapshot->root_file->emit(ast);
-#endif
     if (options.optimize && ast.error().ok()) {
       const ScopedCwd cwd(options.scratch_dir);
       optimize(world);

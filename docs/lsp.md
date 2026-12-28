@@ -61,3 +61,31 @@ The server skips optimization and backends.
 `--optimize` turns them on.
 Optimization runs only after a successful frontend check. The server runs it in a temporary directory and removes that directory on exit.
 Backends can still start external tools or write to explicitly configured absolute paths.
+
+## Editor settings
+
+Pass settings in `initializationOptions` or send them later in `workspace/didChangeConfiguration`. Both accept a flat object or a `mim` object.
+
+```json
+{
+  "mim": {
+    "entryPoint": "src/main.mim",
+    "configPath": "mim.toml",
+    "debounce": 300,
+    "optimize": false,
+    "ascii": false,
+    "peFuel": 1024,
+    "forceLoad": false
+  }
+}
+```
+
+Relative paths use the workspace root, falling back to the server's startup directory. Supplied settings override command-line defaults. Omitted settings keep their previous values. Changing settings schedules a fresh compilation when an entry point is available.
+
+- `entryPoint` selects the file to compile. By default the server uses the first opened Mim file.
+- `configPath` selects a manifest. An empty string restores automatic discovery of the workspace's `mim.toml`.
+- `debounce` sets the delay in milliseconds. Saving bypasses the delay.
+- `optimize` enables optimization and backends.
+- `ascii` requests ASCII compiler formatting.
+- `peFuel` limits the nesting depth of partial evaluation.
+- `forceLoad` allows loading plugins despite a version mismatch.
