@@ -1,12 +1,21 @@
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <print>
 #include <stop_token>
@@ -20,7 +29,7 @@
 #include <fe/cli.h>
 #include <fe/term.h>
 #include <fe/utf8.h>
-#include <lsp/io/standard_io.h>
+#include <lsp/io/stream.h>
 #include <lsp/server_endpoint.h>
 
 #include "compiler.h"
@@ -29,6 +38,60 @@ using namespace mim;
 namespace fs = std::filesystem;
 
 namespace {
+
+// Keep the original stdout exclusively for JSON-RPC, including during
+// background compilation and plugin initialization.
+class ProtocolStream final : public lsp::io::Stream {
+public:
+  ProtocolStream() {
+    const int saved = dup(fileno(stdout));
+    if (saved < 0) {
+      throw std::system_error(errno, std::generic_category(), "saving stdout");
+    }
+    output_.reset(fdopen(saved, "wb"));
+    if (!output_) {
+      const auto error = errno;
+      close(saved);
+      throw std::system_error(error, std::generic_category(),
+                              "opening protocol stream");
+    }
+#ifdef _WIN32
+    if (_setmode(_fileno(stdin), _O_BINARY) < 0 ||
+        _setmode(saved, _O_BINARY) < 0) {
+      throw std::system_error(errno, std::generic_category(),
+                              "setting binary mode");
+    }
+#endif
+    if (dup2(fileno(stderr), fileno(stdout)) < 0) {
+      throw std::system_error(errno, std::generic_category(),
+                              "redirecting stdout");
+    }
+    std::cout.rdbuf(std::cerr.rdbuf());
+  }
+
+  void read(char *buffer, size_t size) override {
+    if (std::fread(buffer, 1, size, stdin) != size && std::ferror(stdin) != 0) {
+      throw lsp::io::Error(std::generic_category().message(errno));
+    }
+  }
+
+  void write(const char *buffer, size_t size) override {
+    if (std::fwrite(buffer, 1, size, output_.get()) != size ||
+        std::fflush(output_.get()) != 0) {
+      throw lsp::io::Error(std::generic_category().message(errno));
+    }
+  }
+
+private:
+#ifdef _WIN32
+  static int dup(int fd) { return _dup(fd); }
+  static int dup2(int from, int to) { return _dup2(from, to); }
+  static int close(int fd) { return _close(fd); }
+  static int fileno(FILE *file) { return _fileno(file); }
+  static FILE *fdopen(int fd, const char *mode) { return _fdopen(fd, mode); }
+#endif
+  std::unique_ptr<FILE, decltype(&std::fclose)> output_{nullptr, &std::fclose};
+};
 
 fs::path workspace_root(const lsp::InitializeParams &params) {
   if (!params.rootUri.isNull() && params.rootUri->isFileUri()) {
@@ -90,8 +153,8 @@ void apply_change(std::string &text,
 
 class Server {
 public:
-  explicit Server(CompileOptions options)
-      : options_(std::move(options)), endpoint_(lsp::io::standardIO()) {
+  Server(CompileOptions options, ProtocolStream &stream)
+      : options_(std::move(options)), endpoint_(stream) {
     endpoint_.onInitialize(
         [this](const lsp::InitializeParams &params) -> lsp::InitializeResult {
           root_ = workspace_root(params);
@@ -362,7 +425,9 @@ int main(int argc, char **argv) { // NOLINT(misc-const-correctness)
     if (!config_path.empty()) {
       options.config_path = fs::absolute(config_path);
     }
-    auto app = Server(std::move(options));
+    fe::term::set_mode(fe::term::Mode::Never);
+    ProtocolStream stream;
+    auto app = Server(std::move(options), stream);
     app.run();
     return EXIT_SUCCESS;
   } catch (const std::exception &error) {

@@ -1,13 +1,6 @@
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
 #include <cassert>
-#include <cerrno>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 
 #include <filesystem>
 #include <format>
@@ -16,10 +9,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 
-#include <fe/term.h>
 #include <fe/utf8.h>
 
 #include "mim/manifest.h"
@@ -131,49 +122,6 @@ private:
   mutable lsp::DocumentUri current_uri_;
 };
 
-/// LSP owns stdout; redirecting fd 1 catches plugin printf and swapping cout's
-/// streambuf catches C++ output.
-class RedirectOutput {
-public:
-  RedirectOutput() : saved_(dup(fileno(stdout))) {
-    std::cout.flush();
-    static_cast<void>(std::fflush(stdout));
-    if (saved_ < 0) {
-      throw std::system_error(errno, std::generic_category(), "saving stdout");
-    }
-    if (dup2(fileno(stderr), fileno(stdout)) < 0) {
-      const auto error = errno;
-      close(saved_);
-      throw std::system_error(error, std::generic_category(),
-                              "redirecting stdout");
-    }
-    previous_ = std::cout.rdbuf(std::cerr.rdbuf());
-  }
-
-  RedirectOutput(const RedirectOutput &) = delete;
-  RedirectOutput &operator=(const RedirectOutput &) = delete;
-  RedirectOutput(RedirectOutput &&) = delete;
-  RedirectOutput &operator=(RedirectOutput &&) = delete;
-
-  ~RedirectOutput() {
-    std::cout.flush();
-    static_cast<void>(std::fflush(stdout));
-    dup2(saved_, fileno(stdout));
-    close(saved_);
-    std::cout.rdbuf(previous_);
-  }
-
-private:
-#ifdef _WIN32
-  static int dup(int fd) { return _dup(fd); }
-  static int dup2(int from, int to) { return _dup2(from, to); }
-  static int close(int fd) { return _close(fd); }
-  static int fileno(FILE *file) { return _fileno(file); }
-#endif
-  int saved_;
-  std::streambuf *previous_ = nullptr;
-};
-
 } // namespace
 
 DiagnosticMap compile(const CompileOptions &options,
@@ -181,9 +129,6 @@ DiagnosticMap compile(const CompileOptions &options,
                       const BufferMap &buffers) {
   auto diagnostics = DiagnosticMap();
   auto fallback = uri(options.input);
-  const auto output = RedirectOutput();
-  const auto mode = fe::term::ScopedMode(
-      fe::term::Mode::Never); // diagnostics must not carry ANSI color codes
   auto driver = Driver();
   driver.diag(std::make_unique<DiagnosticSink>(driver, diagnostics, fallback,
                                                encoding));
