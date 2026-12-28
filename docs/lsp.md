@@ -59,4 +59,5 @@ The server compiles unsaved text for open files and reads every other file from 
 
 The server skips optimization and backends.
 `--optimize` turns them on.
-Backends can write files or start external tools, so enable it only if you need it.
+Optimization runs only after a successful frontend check. The server runs it in a temporary directory and removes that directory on exit.
+Backends can still start external tools or write to explicitly configured absolute paths.

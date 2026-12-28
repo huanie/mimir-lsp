@@ -27,9 +27,32 @@ namespace fs = std::filesystem;
 
 namespace {
 
-lsp::DocumentUri uri(const fs::path &path) {
-  return lsp::Uri::fileUriFromPath(
-      fs::absolute(path).lexically_normal().generic_string());
+class ScopedCwd {
+public:
+  explicit ScopedCwd(const fs::path &path) : previous_(fs::current_path()) {
+    fs::current_path(path);
+  }
+  ScopedCwd(const ScopedCwd &) = delete;
+  ScopedCwd &operator=(const ScopedCwd &) = delete;
+  ScopedCwd(ScopedCwd &&) = delete;
+  ScopedCwd &operator=(ScopedCwd &&) = delete;
+  ~ScopedCwd() {
+    std::error_code error;
+    fs::current_path(previous_, error);
+    if (error) {
+      std::cerr << "mim-lsp: cannot restore working directory: "
+                << error.message() << '\n';
+    }
+  }
+
+private:
+  fs::path previous_;
+};
+
+lsp::DocumentUri uri(const fs::path &path, const fs::path &base_cwd) {
+  return lsp::Uri::fileUriFromPath((path.is_absolute() ? path : base_cwd / path)
+                                       .lexically_normal()
+                                       .generic_string());
 }
 
 /// Source positions are 1-based and count code points; LSP wants 0-based UTF-16
@@ -57,14 +80,14 @@ lsp::Position position(const fe::Src &src, fe::Pos pos,
 }
 
 lsp::Location location(Loc loc, const lsp::DocumentUri &fallback,
-                       lsp::PositionEncodingKind encoding) {
+                       const Snapshot &snapshot) {
   if (loc && loc.src != nullptr) {
     return {
-        .uri = uri(loc.src->path()),
+        .uri = uri(loc.src->path(), snapshot.base_cwd),
         .range =
             {
-                .start = position(*loc.src, loc.begin, encoding),
-                .end = position(*loc.src, loc.end, encoding),
+                .start = position(*loc.src, loc.begin, snapshot.encoding),
+                .end = position(*loc.src, loc.end, snapshot.encoding),
             },
     };
   }
@@ -73,16 +96,15 @@ lsp::Location location(Loc loc, const lsp::DocumentUri &fallback,
 
 class DiagnosticSink : public Diag {
 public:
-  DiagnosticSink(const Driver &driver, DiagnosticMap &diagnostics,
-                 lsp::DocumentUri fallback, lsp::PositionEncodingKind encoding)
-      : Diag(driver), diagnostics_(diagnostics), fallback_(std::move(fallback)),
-        encoding_(encoding) {}
+  DiagnosticSink(Snapshot &snapshot, lsp::DocumentUri fallback)
+      : Diag(snapshot.driver), snapshot_(snapshot),
+        fallback_(std::move(fallback)) {}
 
   void header(std::ostream & /*stream*/, Loc loc, Tag tag,
               std::string_view str) const override {
-    const auto diag_loc = location(loc, fallback_, encoding_);
+    const auto diag_loc = location(loc, fallback_, snapshot_);
     auto &diagnostic =
-        diagnostics_.try_emplace(diag_loc.uri.toString())
+        snapshot_.diagnostics.try_emplace(diag_loc.uri.toString())
             .first->second.emplace_back(lsp::Diagnostic{
                 .range = diag_loc.range,
                 .message = std::string(str),
@@ -101,7 +123,7 @@ public:
         current_->relatedInformation.emplace();
       }
       current_->relatedInformation->emplace_back(
-          location(loc, current_uri_, encoding_), lsp::String(str));
+          location(loc, current_uri_, snapshot_), lsp::String(str));
       if (!loc || loc.src == nullptr) {
         std::get<lsp::String>(current_->message) +=
             std::format("\n= note: {}", str);
@@ -115,26 +137,33 @@ public:
                size_t /*num_warnings*/, bool /*show_summary*/) const override {}
 
 private:
-  DiagnosticMap &diagnostics_;
+  Snapshot &snapshot_;
   lsp::DocumentUri fallback_;
-  lsp::PositionEncodingKind encoding_;
   mutable lsp::Diagnostic *current_ = nullptr;
   mutable lsp::DocumentUri current_uri_;
 };
 
 } // namespace
 
-DiagnosticMap compile(const CompileOptions &options,
-                      lsp::PositionEncodingKind encoding,
-                      const BufferMap &buffers) {
-  auto diagnostics = DiagnosticMap();
-  auto fallback = uri(options.input);
-  auto driver = Driver();
-  driver.diag(std::make_unique<DiagnosticSink>(driver, diagnostics, fallback,
-                                               encoding));
+std::shared_ptr<const Snapshot> compile(const CompileOptions &options,
+                                        lsp::PositionEncodingKind encoding,
+                                        const BufferMap &buffers,
+                                        uint64_t version) {
+  auto snapshot = std::make_shared<Snapshot>();
+  snapshot->base_cwd = options.base_cwd;
+  snapshot->encoding = encoding;
+  snapshot->version = version;
+  auto &driver = snapshot->driver;
+  auto &ast = snapshot->ast;
+  driver.flags().ascii = options.ascii;
+  driver.flags().pe_fuel = options.pe_fuel;
+  driver.flags().force_load = options.force_load;
+  const auto fallback = uri(options.input, options.base_cwd);
+  auto prev_diag =
+      driver.diag(std::make_unique<DiagnosticSink>(*snapshot, fallback));
   driver.log().set(&std::cerr);
   const auto report_error = [&](std::string message) {
-    diagnostics.try_emplace(fallback.toString())
+    snapshot->diagnostics.try_emplace(fallback.toString())
         .first->second.push_back({
             .range = {},
             .message = std::move(message),
@@ -181,23 +210,26 @@ DiagnosticMap compile(const CompileOptions &options,
       driver.src().add(lsp::Uri::parse(file).fsPath(), text);
     }
     world.set(fs::path(options.input).stem().string());
-    auto ast = ast::AST(world);
     auto parser = ast::Parser(ast);
-    const auto *file =
+    snapshot->root_file =
         parser.import_main(options.input, manifest.plugins, nullptr);
-    if (file == nullptr) {
+    if (snapshot->root_file == nullptr) {
       ast.error().ack();
       fe::throwf("could not read file `{}`", options.input);
     }
-    file->bind(ast);
-    ast.error().ack();
-    file->compile(ast);
-    if (options.optimize) {
-      optimize(world);
-    } else {
-      driver.move_to_library(world);
+    snapshot->root_file->bind(ast);
+#if MIM_VER_MAJOR == 0 && MIM_VER_MINOR < 7
+    // MimIR 0.6 aborts on unresolved paths. Keep the bound tree for queries.
+    if (ast.error().ok()) {
+      snapshot->root_file->emit(ast);
     }
-    driver.error().ack();
+#else
+    snapshot->root_file->emit(ast);
+#endif
+    if (options.optimize && ast.error().ok()) {
+      const ScopedCwd cwd(options.scratch_dir);
+      optimize(world);
+    }
   } catch (const Error::Bail &bail) {
     // Diagnostics are in the sink.
     static_cast<void>(bail);
@@ -207,7 +239,8 @@ DiagnosticMap compile(const CompileOptions &options,
     report_error("unknown compiler exception");
   }
   driver.error().report();
-  return diagnostics;
+  driver.diag(std::move(prev_diag));
+  return snapshot;
 }
 
 } // namespace mim

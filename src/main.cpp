@@ -93,6 +93,30 @@ private:
   std::unique_ptr<FILE, decltype(&std::fclose)> output_{nullptr, &std::fclose};
 };
 
+struct ScratchDir {
+  ScratchDir() {
+    const auto base = fs::absolute(fs::temp_directory_path());
+    for (;;) {
+      path = base /
+             ("mim-lsp-" +
+              std::to_string(
+                  std::chrono::steady_clock::now().time_since_epoch().count()));
+      if (fs::create_directory(path)) {
+        return;
+      }
+    }
+  }
+  ScratchDir(const ScratchDir &) = delete;
+  ScratchDir &operator=(const ScratchDir &) = delete;
+  ScratchDir(ScratchDir &&) = delete;
+  ScratchDir &operator=(ScratchDir &&) = delete;
+  ~ScratchDir() {
+    std::error_code error;
+    fs::remove_all(path, error);
+  }
+  fs::path path;
+};
+
 fs::path workspace_root(const lsp::InitializeParams &params) {
   if (!params.rootUri.isNull() && params.rootUri->isFileUri()) {
     return params.rootUri->fsPath();
@@ -316,13 +340,16 @@ private:
 
       const auto buffers = buffers_;
       lock.unlock();
-      auto diagnostics = compile_for(buffers);
+      const auto snapshot = compile_for(buffers, scheduled_version);
       lock.lock();
       // Drop stale results if edits arrived during compilation.
       const auto current = scheduled_version == requested_version_;
+      if (current) {
+        snapshot_ = snapshot;
+      }
       lock.unlock(); // Release the lock before sending notifications.
       if (current) {
-        publish(std::move(diagnostics));
+        publish(snapshot->diagnostics);
       }
       lock.lock();
       completed_version_ = scheduled_version; // Leave newer requests pending so
@@ -331,7 +358,8 @@ private:
     }
   }
 
-  DiagnosticMap compile_for(const BufferMap &buffers) {
+  std::shared_ptr<const Snapshot> compile_for(const BufferMap &buffers,
+                                              uint64_t version) {
     auto options = options_;
     if (options.config_path.empty() && !root_.empty()) {
       auto candidate = root_ / "mim.toml";
@@ -341,10 +369,10 @@ private:
         options.config_path = std::move(candidate);
       }
     }
-    return compile(options, position_encoding_, buffers);
+    return compile(options, position_encoding_, buffers, version);
   }
 
-  void publish(DiagnosticMap diagnostics) {
+  void publish(const DiagnosticMap &diagnostics) {
     for (const auto &file : published_) {
       if (!diagnostics.contains(file)) {
         endpoint_.messageHandler()
@@ -354,7 +382,7 @@ private:
       }
     }
     published_.clear();
-    for (auto &[file, messages] : diagnostics) {
+    for (const auto &[file, messages] : diagnostics) {
       endpoint_.messageHandler()
           .sendNotification<lsp::notifications::TextDocumentPublishDiagnostics>(
               {
@@ -373,7 +401,8 @@ private:
       lsp::PositionEncodingKind::UTF16;
 
   fe::StrSet published_; // Worker thread only.
-  BufferMap buffers_;    // Guarded by the mutex.
+  std::shared_ptr<const Snapshot> snapshot_;
+  BufferMap buffers_; // Guarded by the mutex.
   std::mutex mutex_;
   std::condition_variable_any
       work_changed_; // `_any` to allow waiting on a `std::stop_token`.
@@ -427,6 +456,9 @@ int main(int argc, char **argv) { // NOLINT(misc-const-correctness)
     }
     fe::term::set_mode(fe::term::Mode::Never);
     ProtocolStream stream;
+    const ScratchDir scratch;
+    options.base_cwd = fs::current_path();
+    options.scratch_dir = scratch.path;
     auto app = Server(std::move(options), stream);
     app.run();
     return EXIT_SUCCESS;
